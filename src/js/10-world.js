@@ -42,7 +42,7 @@ const PALLET_M3 = POD.palletMm[0] * POD.palletMm[1] / 1e6 * POD.loadHm;
 const WET_TYPES = { COLD: 1, LIQ: 1 };
 /* Pod loading at the truck dock, seconds of simulated time [model]: vehicle in, one forklift cycle per pallet, vehicle out. */
 const DOCK = { vIn: 52, move: 44, vOut: 50 };
-const MX = { basicFh: 175, fullFh: 850, lifeFh: 20000, basicDurS: 3 * 3600 };  // [mro]; duration [model]
+const MX = { basicFh: 175, fullFh: 850, lifeFh: 25000, basicDurS: 3 * 3600 };  // checks [mro]; service life 25,000 FH [LogiXair]; duration [model]
 
 /* Tariff, rupees per kg per km [LogiXair]: wet = cold chain and liquid pods, everything else dry.
    Billed on the great-circle distance between the two sites at delivery [model]; maintenance ferries and empty legs earn nothing. */
@@ -500,7 +500,7 @@ const SCENARIOS = [
       { id: 'P-14', a: 'MNL', b: 'USU', n: 3, sea: true, wps: [], cont: [] },
       { id: 'P-15', a: 'MNL', b: 'KLO', n: 3, sea: true, wps: [], cont: [] },
       { id: 'P-21', a: 'CEB', b: 'ILO', n: 4, sea: true, wps: [], cont: [] },
-      { id: 'P-22', a: 'CEB', b: 'BCD', n: 4, sea: true, wps: [], cont: [] },
+      { id: 'P-22', a: 'CEB', b: 'BCD', n: 4, sea: true, band: 5200, wps: [], cont: [] },        // own level band: it runs alongside P-21 across the strait
       { id: 'P-23', a: 'CEB', b: 'TAG', n: 3, sea: true, wps: [], cont: [] },
       { id: 'P-24', a: 'CEB', b: 'TAC', n: 4, sea: true, wps: [], cont: [] },
       { id: 'P-25', a: 'CEB', b: 'DGT', n: 3, sea: true, wps: [], cont: [] },

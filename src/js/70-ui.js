@@ -198,6 +198,7 @@ class UI {
         ['VERT SPD', (a.vs >= 0 ? '+' : '') + a.vs.toFixed(1) + '<small>m/s</small>'], ['WING TILT', Math.round(a.tilt) + '<small>°</small>'], ['LEVEL', air ? fmtInt(a.levelFt) + '<small>ft</small>' : '—']]);
       h += bar('BATTERY · VTOL RESERVE', Math.round(a.soc) + ' %', a.soc / 100, a.soc < 30 ? 'var(--warn)' : 'var(--ok)') + bar('FUEL · ' + (a.gen === 'ON' ? 'GENERATOR ON' : 'GENERATOR OFF'), Math.round(a.fuel) + ' %', a.fuel / 100, a.fuel < 25 ? 'var(--warn)' : null);
       h += kv([['SUPERVISORY PILOT', esc(this.pilotName(a))], ['C2 LINK', air ? (a.link === 'SATCOM' ? '<span class="c-warn">SATCOM BACKUP · ' + Math.round(a.c2km || 0) + ' km to ground</span>' : esc((a.gcs || '—').split(' · ').pop()) + ' · ' + Math.round(a.c2km || 0) + ' km · ' + (a.c2rssi || '—') + ' dBm') : 'ON THE GROUND NETWORK'], ...(air ? [['C2 HANDOFFS', (a.handoffs || 0) + ' this flight' + (a.c2alt != null ? ' · next station ' + Math.round(a.c2alt) + ' km' : '')]] : []), ['POSITION', fmtLL(a.lat, a.lon)], ['FLIGHT HOURS', a.fh.toFixed(1) + ' · check in ' + Math.max(0, a.nextCheck - a.fh).toFixed(0) + ' FH']]);
+      h += this.lifeH(a);
       if (a.pod) { const T = POD_TYPES[a.pod.type]; h += '<div><div class="row" style="display:flex;justify-content:space-between;align-items:center;margin-bottom:7px"><span class="cap">Pod ' + a.pod.id + '</span><span class="pill ' + POD_CLS[a.pod.type] + '">' + T.label + '</span></div>' +
         kv([['CARGO', a.req ? esc(a.req.desc) : '—'], ['REQUEST', a.req ? a.req.id + ' · ' + esc(a.req.consignor) : '—'], ['PAYLOAD', a.pod.kg + ' kg of ' + L560.payloadKg], ['PALLETS', POD.pallets + ' × ' + POD.palletMm[0] + ' × ' + POD.palletMm[1] + ' mm'], ['SEAL', a.pod.sealed ? '<span class="c-ok">CLOSED</span>' : 'OPEN'], ['INTERNAL TEMP', a.pod.tempC == null ? 'ambient' : a.pod.tempC.toFixed(1) + ' °C · set 2–8'], ['PEAK SHOCK', a.pod.shockG.toFixed(1) + ' g']]) + '</div>'; }
       else h += '<p class="src">Empty pod fitted: ' + (R && R.mro ? 'maintenance ferry.' : a.phase === 'STANDBY' || a.phase === 'REST' ? 'airframe parked; the pod stays on.' : 'positioning leg, no cargo on board.') + ' No LogiXair aircraft flies without a pod.</p>';
@@ -315,6 +316,13 @@ class UI {
   }
 
   /* ---------- one aircraft's own record ---------- */
+  /* service life: total hours flown in operation against the 25,000 FH limit */
+  lifeH(a) {
+    const L = this.sim.lifeOf(a), col = L.used > 0.9 ? 'var(--bad)' : L.used > 0.75 ? 'var(--warn)' : 'var(--ok)';
+    const rateTxt = L.planned ? L.rate.toFixed(1) + ' FH a day, its line\'s average until a full day of its own is logged' : L.rate.toFixed(1) + ' FH a day, average of the last ' + L.nDays + (L.nDays === 1 ? ' day' : ' days');
+    return '<div class="bar"><div class="row"><span>SERVICE LIFE · FLIGHT HOURS IN OPERATION</span><b class="num">' + fmtInt(L.fh) + ' / ' + fmtInt(MX.lifeFh) + ' FH · ' + (L.used * 100).toFixed(1) + ' %</b></div><div class="meter"><i style="width:' + Math.min(100, L.used * 100).toFixed(2) + '%;background:' + col + '"></i></div></div>' +
+      '<div class="kv">' + [['LIFE REMAINING', fmtInt(L.left) + ' FH'], ['UTILISATION', rateTxt], ['YEARS LEFT', isFinite(L.years) ? L.years.toFixed(1) + ' years at this rate' : '—'], ['RETIRES', isFinite(L.years) ? 'about ' + monthOf(L.retireT) : '—']].map(r => '<div><span>' + r[0] + '</span><span class="num">' + r[1] + '</span></div>').join('') + '</div>';
+  }
   history(a) {
     const sim = this.sim, H = a.hist || [], legs = H.filter(e => e.k === 'L'), today = dayOf(sim.t), nm = id => sim.sites[id] ? sim.sites[id].name : id;
     const lt = legs.filter(e => dayOf(e.t) === today), done = lt.filter(e => e.a), last = legs.slice().reverse().find(e => e.a);
@@ -322,7 +330,7 @@ class UI {
     const cells = rows => '<div class="grid">' + rows.map(r => '<div class="cell"><span class="cap">' + r[0] + '</span><b class="num">' + r[1] + '</b></div>').join('') + '</div>';
     let h = cells([['FLIGHTS TODAY', lt.length], ['FLIGHTS SINCE DAY 1', a.legs + (AIRBORNE[a.phase] ? 1 : 0)], ['FLOWN TODAY', fh.toFixed(1) + '<small>h</small>'], ['CARGO TODAY', (kg / 1000).toFixed(2) + '<small>t</small>'], ['REVENUE TODAY', inr(rev)], ['TO NEXT CHECK', Math.max(0, a.nextCheck - a.fh).toFixed(0) + '<small>FH</small>']]);
     const legTxt = e => e.f + ' → ' + e.to + ' · ' + e.r + ' · ' + (e.mro ? 'maintenance ferry' : e.kg ? e.kg + ' kg ' + POD_TYPES[e.ty].label : 'empty');
-    h += '<div class="kv">' + [['NOW', esc(this.state(a)[0])], ['LAST FLIGHT', last ? fmtClock(last.t) + '–' + fmtClock(last.a) + ' · ' + esc(legTxt(last)) : '—'], ['TODAY\'S PATH', lt.length ? esc([lt[0].f].concat(lt.map(e => e.to)).join(' → ')) : 'not flown yet today'], ['TOTAL FLIGHT HOURS', a.fh.toFixed(1) + ' FH']].map(r => '<div><span>' + r[0] + '</span><span class="num">' + r[1] + '</span></div>').join('') + '</div>';
+    h += '<div class="kv">' + [['NOW', esc(this.state(a)[0])], ['LAST FLIGHT', last ? fmtClock(last.t) + '–' + fmtClock(last.a) + ' · ' + esc(legTxt(last)) : '—'], ['TODAY\'S PATH', lt.length ? esc([lt[0].f].concat(lt.map(e => e.to)).join(' → ')) : 'not flown yet today'], ['TOTAL FLIGHT HOURS', fmtInt(a.fh) + ' FH of ' + fmtInt(MX.lifeFh) + ' service life']].map(r => '<div><span>' + r[0] + '</span><span class="num">' + r[1] + '</span></div>').join('') + '</div>';
     // timeline, newest first, grouped by operating day
     const ev = H.slice().reverse(); let cur = null, rows = '';
     for (const e of ev) {

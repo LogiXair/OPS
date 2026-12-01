@@ -22,6 +22,8 @@ function seededRng(seed) {
 const DAY1 = { y: 2026, m: 9, d: 12 };
 const dayOf = t => Math.floor((t - 6 * 3600) / 86400) + 1;
 const dateOf = t => { const d = new Date(Date.UTC(DAY1.y, DAY1.m, DAY1.d) + Math.floor(t / 86400) * 86400000); return d.getUTCDate() + ' ' + ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][d.getUTCMonth()]; };
+/* month and year of a calendar time, for service-life projections */
+const monthOf = t => { const d = new Date(Date.UTC(DAY1.y, DAY1.m, DAY1.d) + t * 1000); return ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][d.getUTCMonth()] + ' ' + d.getUTCFullYear(); };
 function mulberry32(seed) {
   let a = seed >>> 0;
   return function () {

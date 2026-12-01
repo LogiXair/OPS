@@ -80,12 +80,12 @@ class Sim {
           this._placeCruise(a, this.routes[r.id], dir, p, i);
         }
       }
-      // spare airframes on the stands of each base
+      // the extra airframes of each base start the day rested on its stands and join the roster as demand calls for them; none are held back as standby
       for (const d of sc.sites) {
         const base = this.sites[d.id], own = sc.routes.filter(r => r.a === d.id && !r.mro);
         for (let i = 0; i < Math.min(d.spares || 0, base.stands.length); i++) {
-          const a = mk(); a.home = own[i % own.length].id; a.phase = 'STANDBY'; a.pt.STANDBY = this.t; a.site = base.id; a.stand = i; base.stands[i].cs = a.cs;
-          a.tilt = 90; a.fuel = 100; a.soc = 96; this._lockToStand(a, base);
+          const a = mk(); a.home = own[i % own.length].id; a.site = base.id; a.stand = i; base.stands[i].cs = a.cs;
+          a.tilt = 90; a.fuel = 100; a.soc = 96; this._lockToStand(a, base); this._intoService(a, base);
         }
       }
       // one airframe from each base already in its MRO hub for a basic check
@@ -104,6 +104,20 @@ class Sim {
     }
   }
 
+  /* an airframe parked on a stand becomes part of the operating roster: rested, ready to be called up */
+  _intoService(a, site) {
+    a.phase = 'REST'; a.pt = { REST: this.t }; a.restAt = 'STAND'; a.tRest = this.t - DUTY.minRestS; a.duty = 0; a.rpm = 0; a.gs = 0; a.pod = null; a.req = null;
+    site.rest = site.rest || []; if (!site.rest.includes(a.cs)) site.rest.push(a.cs);
+  }
+  /* flight hours per airframe on the line's last full day; the planned roster before any day has closed */
+  lineRate(scn) { const D = this.days[this.days.length - 1], n = this.aircraft.filter(a => a.scn === scn).length; return D && D.scn[scn] && n ? D.scn[scn].fh / n : (RULES.fhDay[0] + RULES.fhDay[1]) / 2; }
+  /* service life: hours flown against the 25,000 FH limit, at this airframe's own recent utilisation */
+  lifeOf(a) {
+    const d = a.fhDays || [], planned = !d.length, rate = planned ? this.lineRate(a.scn) : d.reduce((x, y) => x + y, 0) / d.length;
+    const left = Math.max(0, MX.lifeFh - a.fh), days = rate > 0.2 ? left / rate : Infinity;
+    return { fh: a.fh, used: a.fh / MX.lifeFh, left, rate, planned, nDays: d.length, years: days / 365, retireT: this.t + days * 86400 };
+  }
+
   _newAircraft(sc, k) {
     const cs = sc.prefix + '-' + (sc.csBase + k);
     const fh = Math.floor(this.rnd() * 160) + (k % 9 === 4 ? 171 : 0) + 175 * Math.floor(this.rnd() * 6);
@@ -114,7 +128,7 @@ class Sim {
       pilot: null, gcs: null, link: 'GROUND', fh, nextCheck: Math.ceil((fh + 0.01) / MX.basicFh) * MX.basicFh,
       rem: 0, total: 0, eta: 0, pad: -1, stand: -1, site: null, wps: [], wpi: 0, tPhase: 0, tDep: 0, plannedS: 0,
       desc: null, hold: null, trail: [], tTrail: 0, tC2: 0, legs: 0, ext: false, pt: {},
-      duty: this.rnd() * 2, restAt: null, tRest: 0, restNext: null, mxUntil: 0
+      duty: this.rnd() * 2, restAt: null, tRest: 0, restNext: null, mxUntil: 0, fhMark: fh, fhMarkT: this.t, fhDays: []
     };
     this.aircraft.push(a); this.byCs[cs] = a;
     return a;
@@ -730,6 +744,7 @@ class Sim {
     this.days.push({ day: L.day, t0: L.t0, tot: { ...L.tot }, scn: JSON.parse(JSON.stringify(L.scn)), site: JSON.parse(JSON.stringify(L.site)), route: JSON.parse(JSON.stringify(L.route)), fleet: this.aircraft.length,
       df: Object.fromEntries(SCENARIOS.map(sc => [sc.id, +dayFactor(L.day + 1, sc.id).toFixed(3)])) });
     if (this.days.length > 60) this.days.shift();
+    for (const a of this.aircraft) { a.fhDays = a.fhDays || []; if (a.fhMark != null && this.t - (a.fhMarkT || 0) > 23 * 3600) { a.fhDays.push(+(a.fh - a.fhMark).toFixed(2)); if (a.fhDays.length > 14) a.fhDays.shift(); } a.fhMark = a.fh; a.fhMarkT = this.t; }   // each airframe's flight hours per full day, last 14 days
     for (let i = 0; i < this.days.length - 1; i++) { delete this.days[i].site; delete this.days[i].route; }          // hub and corridor detail only until archived; the archive keeps it for good
     this.biz.push({ t: L.t0 + 86400, day: L.day, kind: 'DAY', scn: null, site: null, win: 'Day ' + (L.day + 1), r: { ...L.tot }, notes: '' });
   }
@@ -891,6 +906,13 @@ class Sim {
       if (a.req && reqs[a.req.id]) a.req = reqs[a.req.id];
     }
     this.log = S.log; this.led = S.led; this.days = S.days || []; this.biz = S.biz || [];
+    // records saved before the life tracking and before spares joined the roster
+    let joined = 0;
+    for (const a of this.aircraft) {
+      if (a.fhMark == null) { a.fhMark = a.fh; a.fhMarkT = this.t; a.fhDays = []; }
+      if (a.phase === 'STANDBY' && a.site && this.sites[a.site]) { this._intoService(a, this.sites[a.site]); joined++; }
+    }
+    if (joined) this._log('ROSTER', null, joined + ' standby airframes moved into the operating roster', null);
     for (const g of S.geo || []) { const R = this.routes[g.id]; if (R) Object.assign(R, g); }
   }
 

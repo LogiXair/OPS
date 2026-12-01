@@ -368,7 +368,7 @@ const PALLET_M3 = POD.palletMm[0] * POD.palletMm[1] / 1e6 * POD.loadHm;
 const WET_TYPES = { COLD: 1, LIQ: 1 };
 /* Pod loading at the truck dock, seconds of simulated time [model]: vehicle in, one forklift cycle per pallet, vehicle out. */
 const DOCK = { vIn: 52, move: 44, vOut: 50 };
-const MX = { basicFh: 175, fullFh: 850, lifeFh: 20000, basicDurS: 3 * 3600 };  // [mro]; duration [model]
+const MX = { basicFh: 175, fullFh: 850, lifeFh: 25000, basicDurS: 3 * 3600 };  // checks [mro]; service life 25,000 FH [LogiXair]; duration [model]
 
 /* Tariff, rupees per kg per km [LogiXair]: wet = cold chain and liquid pods, everything else dry.
    Billed on the great-circle distance between the two sites at delivery [model]; maintenance ferries and empty legs earn nothing. */
@@ -900,6 +900,8 @@ function seededRng(seed) {
 const DAY1 = { y: 2026, m: 9, d: 12 };
 const dayOf = t => Math.floor((t - 6 * 3600) / 86400) + 1;
 const dateOf = t => { const d = new Date(Date.UTC(DAY1.y, DAY1.m, DAY1.d) + Math.floor(t / 86400) * 86400000); return d.getUTCDate() + ' ' + ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][d.getUTCMonth()]; };
+/* month and year of a calendar time, for service-life projections */
+const monthOf = t => { const d = new Date(Date.UTC(DAY1.y, DAY1.m, DAY1.d) + t * 1000); return ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][d.getUTCMonth()] + ' ' + d.getUTCFullYear(); };
 function mulberry32(seed) {
   let a = seed >>> 0;
   return function () {
@@ -1031,12 +1033,12 @@ class Sim {
           this._placeCruise(a, this.routes[r.id], dir, p, i);
         }
       }
-      // spare airframes on the stands of each base
+      // the extra airframes of each base start the day rested on its stands and join the roster as demand calls for them; none are held back as standby
       for (const d of sc.sites) {
         const base = this.sites[d.id], own = sc.routes.filter(r => r.a === d.id && !r.mro);
         for (let i = 0; i < Math.min(d.spares || 0, base.stands.length); i++) {
-          const a = mk(); a.home = own[i % own.length].id; a.phase = 'STANDBY'; a.pt.STANDBY = this.t; a.site = base.id; a.stand = i; base.stands[i].cs = a.cs;
-          a.tilt = 90; a.fuel = 100; a.soc = 96; this._lockToStand(a, base);
+          const a = mk(); a.home = own[i % own.length].id; a.site = base.id; a.stand = i; base.stands[i].cs = a.cs;
+          a.tilt = 90; a.fuel = 100; a.soc = 96; this._lockToStand(a, base); this._intoService(a, base);
         }
       }
       // one airframe from each base already in its MRO hub for a basic check
@@ -1055,6 +1057,20 @@ class Sim {
     }
   }
 
+  /* an airframe parked on a stand becomes part of the operating roster: rested, ready to be called up */
+  _intoService(a, site) {
+    a.phase = 'REST'; a.pt = { REST: this.t }; a.restAt = 'STAND'; a.tRest = this.t - DUTY.minRestS; a.duty = 0; a.rpm = 0; a.gs = 0; a.pod = null; a.req = null;
+    site.rest = site.rest || []; if (!site.rest.includes(a.cs)) site.rest.push(a.cs);
+  }
+  /* flight hours per airframe on the line's last full day; the planned roster before any day has closed */
+  lineRate(scn) { const D = this.days[this.days.length - 1], n = this.aircraft.filter(a => a.scn === scn).length; return D && D.scn[scn] && n ? D.scn[scn].fh / n : (RULES.fhDay[0] + RULES.fhDay[1]) / 2; }
+  /* service life: hours flown against the 25,000 FH limit, at this airframe's own recent utilisation */
+  lifeOf(a) {
+    const d = a.fhDays || [], planned = !d.length, rate = planned ? this.lineRate(a.scn) : d.reduce((x, y) => x + y, 0) / d.length;
+    const left = Math.max(0, MX.lifeFh - a.fh), days = rate > 0.2 ? left / rate : Infinity;
+    return { fh: a.fh, used: a.fh / MX.lifeFh, left, rate, planned, nDays: d.length, years: days / 365, retireT: this.t + days * 86400 };
+  }
+
   _newAircraft(sc, k) {
     const cs = sc.prefix + '-' + (sc.csBase + k);
     const fh = Math.floor(this.rnd() * 160) + (k % 9 === 4 ? 171 : 0) + 175 * Math.floor(this.rnd() * 6);
@@ -1065,7 +1081,7 @@ class Sim {
       pilot: null, gcs: null, link: 'GROUND', fh, nextCheck: Math.ceil((fh + 0.01) / MX.basicFh) * MX.basicFh,
       rem: 0, total: 0, eta: 0, pad: -1, stand: -1, site: null, wps: [], wpi: 0, tPhase: 0, tDep: 0, plannedS: 0,
       desc: null, hold: null, trail: [], tTrail: 0, tC2: 0, legs: 0, ext: false, pt: {},
-      duty: this.rnd() * 2, restAt: null, tRest: 0, restNext: null, mxUntil: 0
+      duty: this.rnd() * 2, restAt: null, tRest: 0, restNext: null, mxUntil: 0, fhMark: fh, fhMarkT: this.t, fhDays: []
     };
     this.aircraft.push(a); this.byCs[cs] = a;
     return a;
@@ -1681,6 +1697,7 @@ class Sim {
     this.days.push({ day: L.day, t0: L.t0, tot: { ...L.tot }, scn: JSON.parse(JSON.stringify(L.scn)), site: JSON.parse(JSON.stringify(L.site)), route: JSON.parse(JSON.stringify(L.route)), fleet: this.aircraft.length,
       df: Object.fromEntries(SCENARIOS.map(sc => [sc.id, +dayFactor(L.day + 1, sc.id).toFixed(3)])) });
     if (this.days.length > 60) this.days.shift();
+    for (const a of this.aircraft) { a.fhDays = a.fhDays || []; if (a.fhMark != null && this.t - (a.fhMarkT || 0) > 23 * 3600) { a.fhDays.push(+(a.fh - a.fhMark).toFixed(2)); if (a.fhDays.length > 14) a.fhDays.shift(); } a.fhMark = a.fh; a.fhMarkT = this.t; }   // each airframe's flight hours per full day, last 14 days
     for (let i = 0; i < this.days.length - 1; i++) { delete this.days[i].site; delete this.days[i].route; }          // hub and corridor detail only until archived; the archive keeps it for good
     this.biz.push({ t: L.t0 + 86400, day: L.day, kind: 'DAY', scn: null, site: null, win: 'Day ' + (L.day + 1), r: { ...L.tot }, notes: '' });
   }
@@ -1842,6 +1859,13 @@ class Sim {
       if (a.req && reqs[a.req.id]) a.req = reqs[a.req.id];
     }
     this.log = S.log; this.led = S.led; this.days = S.days || []; this.biz = S.biz || [];
+    // records saved before the life tracking and before spares joined the roster
+    let joined = 0;
+    for (const a of this.aircraft) {
+      if (a.fhMark == null) { a.fhMark = a.fh; a.fhMarkT = this.t; a.fhDays = []; }
+      if (a.phase === 'STANDBY' && a.site && this.sites[a.site]) { this._intoService(a, this.sites[a.site]); joined++; }
+    }
+    if (joined) this._log('ROSTER', null, joined + ' standby airframes moved into the operating roster', null);
     for (const g of S.geo || []) { const R = this.routes[g.id]; if (R) Object.assign(R, g); }
   }
 
@@ -4138,6 +4162,7 @@ class UI {
         ['VERT SPD', (a.vs >= 0 ? '+' : '') + a.vs.toFixed(1) + '<small>m/s</small>'], ['WING TILT', Math.round(a.tilt) + '<small>°</small>'], ['LEVEL', air ? fmtInt(a.levelFt) + '<small>ft</small>' : '—']]);
       h += bar('BATTERY · VTOL RESERVE', Math.round(a.soc) + ' %', a.soc / 100, a.soc < 30 ? 'var(--warn)' : 'var(--ok)') + bar('FUEL · ' + (a.gen === 'ON' ? 'GENERATOR ON' : 'GENERATOR OFF'), Math.round(a.fuel) + ' %', a.fuel / 100, a.fuel < 25 ? 'var(--warn)' : null);
       h += kv([['SUPERVISORY PILOT', esc(this.pilotName(a))], ['C2 LINK', air ? (a.link === 'SATCOM' ? '<span class="c-warn">SATCOM BACKUP · ' + Math.round(a.c2km || 0) + ' km to ground</span>' : esc((a.gcs || '—').split(' · ').pop()) + ' · ' + Math.round(a.c2km || 0) + ' km · ' + (a.c2rssi || '—') + ' dBm') : 'ON THE GROUND NETWORK'], ...(air ? [['C2 HANDOFFS', (a.handoffs || 0) + ' this flight' + (a.c2alt != null ? ' · next station ' + Math.round(a.c2alt) + ' km' : '')]] : []), ['POSITION', fmtLL(a.lat, a.lon)], ['FLIGHT HOURS', a.fh.toFixed(1) + ' · check in ' + Math.max(0, a.nextCheck - a.fh).toFixed(0) + ' FH']]);
+      h += this.lifeH(a);
       if (a.pod) { const T = POD_TYPES[a.pod.type]; h += '<div><div class="row" style="display:flex;justify-content:space-between;align-items:center;margin-bottom:7px"><span class="cap">Pod ' + a.pod.id + '</span><span class="pill ' + POD_CLS[a.pod.type] + '">' + T.label + '</span></div>' +
         kv([['CARGO', a.req ? esc(a.req.desc) : '—'], ['REQUEST', a.req ? a.req.id + ' · ' + esc(a.req.consignor) : '—'], ['PAYLOAD', a.pod.kg + ' kg of ' + L560.payloadKg], ['PALLETS', POD.pallets + ' × ' + POD.palletMm[0] + ' × ' + POD.palletMm[1] + ' mm'], ['SEAL', a.pod.sealed ? '<span class="c-ok">CLOSED</span>' : 'OPEN'], ['INTERNAL TEMP', a.pod.tempC == null ? 'ambient' : a.pod.tempC.toFixed(1) + ' °C · set 2–8'], ['PEAK SHOCK', a.pod.shockG.toFixed(1) + ' g']]) + '</div>'; }
       else h += '<p class="src">Empty pod fitted: ' + (R && R.mro ? 'maintenance ferry.' : a.phase === 'STANDBY' || a.phase === 'REST' ? 'airframe parked; the pod stays on.' : 'positioning leg, no cargo on board.') + ' No LogiXair aircraft flies without a pod.</p>';
@@ -4255,6 +4280,13 @@ class UI {
   }
 
   /* ---------- one aircraft's own record ---------- */
+  /* service life: total hours flown in operation against the 25,000 FH limit */
+  lifeH(a) {
+    const L = this.sim.lifeOf(a), col = L.used > 0.9 ? 'var(--bad)' : L.used > 0.75 ? 'var(--warn)' : 'var(--ok)';
+    const rateTxt = L.planned ? L.rate.toFixed(1) + ' FH a day, its line\'s average until a full day of its own is logged' : L.rate.toFixed(1) + ' FH a day, average of the last ' + L.nDays + (L.nDays === 1 ? ' day' : ' days');
+    return '<div class="bar"><div class="row"><span>SERVICE LIFE · FLIGHT HOURS IN OPERATION</span><b class="num">' + fmtInt(L.fh) + ' / ' + fmtInt(MX.lifeFh) + ' FH · ' + (L.used * 100).toFixed(1) + ' %</b></div><div class="meter"><i style="width:' + Math.min(100, L.used * 100).toFixed(2) + '%;background:' + col + '"></i></div></div>' +
+      '<div class="kv">' + [['LIFE REMAINING', fmtInt(L.left) + ' FH'], ['UTILISATION', rateTxt], ['YEARS LEFT', isFinite(L.years) ? L.years.toFixed(1) + ' years at this rate' : '—'], ['RETIRES', isFinite(L.years) ? 'about ' + monthOf(L.retireT) : '—']].map(r => '<div><span>' + r[0] + '</span><span class="num">' + r[1] + '</span></div>').join('') + '</div>';
+  }
   history(a) {
     const sim = this.sim, H = a.hist || [], legs = H.filter(e => e.k === 'L'), today = dayOf(sim.t), nm = id => sim.sites[id] ? sim.sites[id].name : id;
     const lt = legs.filter(e => dayOf(e.t) === today), done = lt.filter(e => e.a), last = legs.slice().reverse().find(e => e.a);
@@ -4262,7 +4294,7 @@ class UI {
     const cells = rows => '<div class="grid">' + rows.map(r => '<div class="cell"><span class="cap">' + r[0] + '</span><b class="num">' + r[1] + '</b></div>').join('') + '</div>';
     let h = cells([['FLIGHTS TODAY', lt.length], ['FLIGHTS SINCE DAY 1', a.legs + (AIRBORNE[a.phase] ? 1 : 0)], ['FLOWN TODAY', fh.toFixed(1) + '<small>h</small>'], ['CARGO TODAY', (kg / 1000).toFixed(2) + '<small>t</small>'], ['REVENUE TODAY', inr(rev)], ['TO NEXT CHECK', Math.max(0, a.nextCheck - a.fh).toFixed(0) + '<small>FH</small>']]);
     const legTxt = e => e.f + ' → ' + e.to + ' · ' + e.r + ' · ' + (e.mro ? 'maintenance ferry' : e.kg ? e.kg + ' kg ' + POD_TYPES[e.ty].label : 'empty');
-    h += '<div class="kv">' + [['NOW', esc(this.state(a)[0])], ['LAST FLIGHT', last ? fmtClock(last.t) + '–' + fmtClock(last.a) + ' · ' + esc(legTxt(last)) : '—'], ['TODAY\'S PATH', lt.length ? esc([lt[0].f].concat(lt.map(e => e.to)).join(' → ')) : 'not flown yet today'], ['TOTAL FLIGHT HOURS', a.fh.toFixed(1) + ' FH']].map(r => '<div><span>' + r[0] + '</span><span class="num">' + r[1] + '</span></div>').join('') + '</div>';
+    h += '<div class="kv">' + [['NOW', esc(this.state(a)[0])], ['LAST FLIGHT', last ? fmtClock(last.t) + '–' + fmtClock(last.a) + ' · ' + esc(legTxt(last)) : '—'], ['TODAY\'S PATH', lt.length ? esc([lt[0].f].concat(lt.map(e => e.to)).join(' → ')) : 'not flown yet today'], ['TOTAL FLIGHT HOURS', fmtInt(a.fh) + ' FH of ' + fmtInt(MX.lifeFh) + ' service life']].map(r => '<div><span>' + r[0] + '</span><span class="num">' + r[1] + '</span></div>').join('') + '</div>';
     // timeline, newest first, grouped by operating day
     const ev = H.slice().reverse(); let cur = null, rows = '';
     for (const e of ev) {
@@ -4467,7 +4499,7 @@ class OpsReport {
     const isMx = a => (a.phase === 'GROUND' && sim.padOf(a) && sim.padOf(a).step === 'MAINT') || (a.phase === 'REST' && a.mxUntil);
     const air = fl.filter(a => AIRBORNE[a.phase]), rest = fl.filter(a => a.phase === 'REST' && !a.mxUntil), mx = fl.filter(isMx), spare = fl.filter(a => a.phase === 'STANDBY'), pads = fl.filter(a => a.phase === 'GROUND' && !isMx(a));
     const want = SCENARIOS.filter(s => this.inScope(s.id)).reduce((n, s) => n + sim._active(s.id).want, 0);
-    let h = '<div class="ogrid">' + [['ROSTER', fl.length - spare.length, spare.length + ' spares on standby'], ['DEMAND NOW', want, Math.round(rosterLevel(sim.t, this.scope === 'ALL' ? 'MM' : this.scope) * 100) + '% of roster wanted on the line'], ['AIRBORNE', air.length, ''], ['ON PADS', pads.length, 'turnarounds and releases'],
+    let h = '<div class="ogrid">' + [['ROSTER', fl.length - spare.length, spare.length ? spare.length + ' spares on standby' : 'every airframe in the roster · none on standby'], ['DEMAND NOW', want, Math.round(rosterLevel(sim.t, this.scope === 'ALL' ? 'MM' : this.scope) * 100) + '% of roster wanted on the line'], ['AIRBORNE', air.length, ''], ['ON PADS', pads.length, 'turnarounds and releases'],
       ['STOOD DOWN', rest.length, rest.filter(a => a.restAt === 'HANGAR').length + ' in hangars · ' + rest.filter(a => a.restAt !== 'HANGAR').length + ' on stands, slots or pads · ' + rest.filter(a => sim.t - a.tRest < INSPECT_S).length + ' in daily inspection'], ['IN CHECK', mx.length, 'basic checks: MRO bays and line hangars']].map(c => '<div class="cell"><span class="cap">' + c[0] + '</span><b class="num">' + c[1] + '</b><p>' + c[2] + '</p></div>').join('') + '</div>';
     const ids = Object.keys(sim.sites).filter(id => { const S = sim.sites[id]; return this.inScope(S.scn) && (S.L.hangar || S.stands.length || S.kind === 'MRO' || fl.some(a => a.site === id && (a.phase === 'GROUND' || a.phase === 'REST'))); });
     const order = S => ({ BASE: 0, SHOREBASE: 0, DOCKYARD: 0, MRO: 1 }[S.kind] ?? 2);
@@ -4483,10 +4515,17 @@ class OpsReport {
       for (let i = hh.length - 1; i >= 0; i--) { const e = hh[i]; if (e.t < t0) break; if (e.k !== 'L') continue; n++; sec += e.bl || (e.a ? e.a - e.t : sim.t - e.t); kg += e.kg || 0; rev += e.rev || 0; }
       const st = this.ui.state(a), air = AIRBORNE[a.phase], where = air ? a.from + ' → ' + a.to : a.site || '—';
       const pod = a.pod ? a.pod.kg + ' kg ' + POD_TYPES[a.pod.type].label.toLowerCase() : 'empty pod';
-      return '<tr><td class="w"><button type="button" class="lnk" data-oact="ac" data-v="' + a.cs + '">' + a.cs + '</button></td><td>' + a.scn + '</td><td class="c-' + st[1] + '">' + esc(st[0]) + '</td><td>' + esc(where) + '</td><td>' + (a.route || '—') + '</td><td class="c-mute">' + pod + '</td><td class="r">' + n + '</td><td class="r">' + (sec / 3600).toFixed(1) + '</td><td class="r">' + (kg / 1000).toFixed(2) + '</td><td class="r">' + inr(rev) + '</td><td class="r">' + fmtInt(a.fh) + '</td><td class="r">' + Math.max(0, a.nextCheck - a.fh).toFixed(0) + '</td></tr>';
+      return '<tr><td class="w"><button type="button" class="lnk" data-oact="ac" data-v="' + a.cs + '">' + a.cs + '</button></td><td>' + a.scn + '</td><td class="c-' + st[1] + '">' + esc(st[0]) + '</td><td>' + esc(where) + '</td><td>' + (a.route || '—') + '</td><td class="c-mute">' + pod + '</td><td class="r">' + n + '</td><td class="r">' + (sec / 3600).toFixed(1) + '</td><td class="r">' + (kg / 1000).toFixed(2) + '</td><td class="r">' + inr(rev) + '</td><td class="r">' + fmtInt(a.fh) + '</td>' + (L => '<td class="r' + (L.used > 0.9 ? ' c-hot' : L.used > 0.75 ? ' c-warn' : '') + '">' + (L.used * 100).toFixed(1) + '%</td><td class="r">' + (isFinite(L.years) ? L.years.toFixed(1) : '—') + '</td><td>' + (isFinite(L.years) ? monthOf(L.retireT) : '—') + '</td>')(sim.lifeOf(a)) + '<td class="r">' + Math.max(0, a.nextCheck - a.fh).toFixed(0) + '</td></tr>';
     });
-    h += '<h3 class="osec">Aircraft · ' + fl.length + ' airframes</h3><p class="src">Every airframe in the fleet, what it is doing now and what it has flown since 06:00. Click a callsign to follow it on the map.</p>' +
-      '<table class="ot"><thead><tr><th>CALLSIGN</th><th>LINE</th><th>NOW</th><th>WHERE / LEG</th><th>CORRIDOR</th><th>POD</th><th class="r">LEGS TODAY</th><th class="r">FH TODAY</th><th class="r">t TODAY</th><th class="r">₹ TODAY</th><th class="r">TOTAL FH</th><th class="r">FH TO CHECK</th></tr></thead><tbody>' + acRows.join('') + '</tbody></table>' +
+    const LF = fl.map(a => sim.lifeOf(a)), fhAll = LF.reduce((n, x) => n + x.fh, 0), rate = LF.reduce((n, x) => n + x.rate, 0) / Math.max(1, LF.length), yrs = LF.filter(x => isFinite(x.years)).map(x => x.years).sort((p, q) => p - q);
+    h += '<h3 class="osec">Service life · ' + fmtInt(MX.lifeFh) + ' FH per airframe</h3><div class="ogrid">' + [
+      ['FLEET HOURS FLOWN', fmtInt(fhAll), 'in operation, all ' + fl.length + ' airframes'], ['LIFE USED', (fhAll / (MX.lifeFh * Math.max(1, fl.length)) * 100).toFixed(1) + '%', fmtInt(MX.lifeFh * fl.length - fhAll) + ' FH of fleet life left'],
+      ['UTILISATION', rate.toFixed(1) + '<small> FH/day</small>', 'per airframe · ' + fmtInt(rate * 365) + ' FH a year'], ['SERVICE LIFE', (MX.lifeFh / Math.max(0.1, rate) / 365).toFixed(1) + '<small> years</small>', 'from new at this utilisation'],
+      ['FIRST RETIREMENT', yrs.length ? monthOf(sim.t + yrs[0] * 365 * 86400) : '—', yrs.length ? yrs[0].toFixed(1) + ' years from today' : ''], ['MEDIAN YEARS LEFT', yrs.length ? yrs[Math.floor(yrs.length / 2)].toFixed(1) : '—', 'half the fleet retires before this']]
+      .map(c => '<div class="cell"><span class="cap">' + c[0] + '</span><b class="num">' + c[1] + '</b><p>' + c[2] + '</p></div>').join('') + '</div>' +
+      '<p class="src">Every airframe is retired at ' + fmtInt(MX.lifeFh) + ' flight hours. Years left use each aircraft\'s own average over its last 14 days; until an airframe has a full day of its own, its line\'s average from the last closed day is used. At 10–12 FH a day an airframe lasts about ' + (MX.lifeFh / 12 / 365).toFixed(1) + '–' + (MX.lifeFh / 10 / 365).toFixed(1) + ' years. No airframe is held as a standby spare: all of them are in the roster.</p>';
+    h += '<h3 class="osec">Aircraft · ' + fl.length + ' airframes</h3><p class="src">Every airframe in the fleet, what it is doing now, what it has flown since 06:00 and how much of its service life it has used. Click a callsign to follow it on the map.</p>' +
+      '<table class="ot"><thead><tr><th>CALLSIGN</th><th>LINE</th><th>NOW</th><th>WHERE / LEG</th><th>CORRIDOR</th><th>POD</th><th class="r">LEGS TODAY</th><th class="r">FH TODAY</th><th class="r">t TODAY</th><th class="r">₹ TODAY</th><th class="r">TOTAL FH</th><th class="r">LIFE USED</th><th class="r">YEARS LEFT</th><th>RETIRES</th><th class="r">FH TO CHECK</th></tr></thead><tbody>' + acRows.join('') + '</tbody></table>' +
       '<h3 class="osec">Where the fleet is parked</h3>';
     h += '<p class="src">Airframes stand down where their last leg ends once demand drops, so no aircraft flies an empty leg home for the night. Line hangars hold ' + LAYOUTS.base.hangar + ' at a base and ' + LAYOUTS.quay.hangar + ' at a shore base; outstations have ' + LAYOUTS.spoke.stands.length + ' night stands. Callsigns are shown by number.</p>' +
       '<table class="ot"><thead><tr><th>SITE</th><th>TYPE</th><th class="r">LINE HANGAR</th><th class="r">STANDS · SLOT · PADS</th><th class="r">IN CHECK</th><th class="r">ON PADS</th><th class="r">INBOUND</th><th>AIRFRAMES HERE</th></tr></thead><tbody>' + rows.join('') + '</tbody></table>';
