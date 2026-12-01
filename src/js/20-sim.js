@@ -102,6 +102,7 @@ class Sim {
         [5.0, 6.3, 7.6, 9.4].forEach((h, j) => { const x = due[(j * 5 + 2) % due.length]; if (x) x.fh = x.nextCheck - h; });
       }
     }
+    for (const a of this.aircraft) { a.fhMark = a.revFh0 = a.fh; }      // marks taken after check-due hours are set
   }
 
   /* an airframe parked on a stand becomes part of the operating roster: rested, ready to be called up */
@@ -109,6 +110,13 @@ class Sim {
     a.phase = 'REST'; a.pt = { REST: this.t }; a.restAt = 'STAND'; a.tRest = this.t - DUTY.minRestS; a.duty = 0; a.rpm = 0; a.gs = 0; a.pod = null; a.req = null;
     site.rest = site.rest || []; if (!site.rest.includes(a.cs)) site.rest.push(a.cs);
   }
+  /* revenue earned in the hours an airframe flew before per-aircraft revenue was recorded: its line's revenue per flight hour on the last closed day */
+  lineRevFh(scn) { const D = this.days[this.days.length - 1], x = D && D.scn[scn]; return x && x.fh ? x.rev / x.fh : null; }
+  _seedRev(a) { if (a.revSeed != null) return; const r = this.lineRevFh(a.scn); if (r != null) a.revSeed = (a.revFh0 || 0) * r; }
+  /* revenue over the airframe's life: recorded deliveries plus the estimate for earlier hours */
+  openRevFh(scn) { const x = this.led && this.led.scn[scn]; return x && x.fh > 20 ? x.rev / x.fh : null; }
+  revOf(a) { const r0 = a.revSeed != null ? null : (this.lineRevFh(a.scn) != null ? this.lineRevFh(a.scn) : this.openRevFh(a.scn)), est = a.revSeed != null ? a.revSeed : (a.revFh0 || 0) * (r0 || 0), act = a.revLife || 0, tot = est + act, perFh = a.fh > 0 ? tot / a.fh : 0;
+    return { act, est, tot, perFh, since: a.revT0 || 0, life: perFh * MX.lifeFh }; }
   /* flight hours per airframe on the line's last full day; the planned roster before any day has closed */
   lineRate(scn) { const D = this.days[this.days.length - 1], n = this.aircraft.filter(a => a.scn === scn).length; return D && D.scn[scn] && n ? D.scn[scn].fh / n : (RULES.fhDay[0] + RULES.fhDay[1]) / 2; }
   /* service life: hours flown against the 25,000 FH limit, at this airframe's own recent utilisation */
@@ -128,7 +136,7 @@ class Sim {
       pilot: null, gcs: null, link: 'GROUND', fh, nextCheck: Math.ceil((fh + 0.01) / MX.basicFh) * MX.basicFh,
       rem: 0, total: 0, eta: 0, pad: -1, stand: -1, site: null, wps: [], wpi: 0, tPhase: 0, tDep: 0, plannedS: 0,
       desc: null, hold: null, trail: [], tTrail: 0, tC2: 0, legs: 0, ext: false, pt: {},
-      duty: this.rnd() * 2, restAt: null, tRest: 0, restNext: null, mxUntil: 0, fhMark: fh, fhMarkT: this.t, fhDays: []
+      duty: this.rnd() * 2, restAt: null, tRest: 0, restNext: null, mxUntil: 0, fhMark: fh, fhMarkT: this.t, fhDays: [], revLife: 0, revFh0: fh, revT0: this.t, revSeed: null
     };
     this.aircraft.push(a); this.byCs[cs] = a;
     return a;
@@ -441,7 +449,7 @@ class Sim {
       a.req.state = 'DELIVERED'; a.req.tDel = this.t;
       S.kpi.kg += a.pod.kg;
       const from = this.sites[a.from], km = distKm(from.lat, from.lon, site.lat, site.lon), wet = isWet(a.pod.type), rate = wet ? TARIFF.WET : TARIFF.DRY, kg = a.pod.kg, rev = kg * km * rate;
-      a.req.km = km; a.req.rev = rev; { const L = this._lastLeg(a); if (L && L.to === site.id) L.rev = Math.round(rev); }
+      a.req.km = km; a.req.rev = rev; a.revLife = (a.revLife || 0) + rev; { const L = this._lastLeg(a); if (L && L.to === site.id) L.rev = Math.round(rev); }
       const bk = (sid, k, v) => this._book(a.scn, sid, null, k, v), rid = a.route;
       this._book(a.scn, null, rid, 'rev', rev); this._book(a.scn, null, rid, wet ? 'revWet' : 'revDry', rev); this._book(a.scn, null, rid, 'kg', kg); this._book(a.scn, null, rid, wet ? 'kgWet' : 'kgDry', kg);
       this._book(a.scn, null, rid, 'tkm', kg / 1000 * km); this._book(a.scn, null, rid, 'pods', 1); this._book(a.scn, null, rid, 'cons', a.pod.n || 1);
@@ -744,6 +752,7 @@ class Sim {
     this.days.push({ day: L.day, t0: L.t0, tot: { ...L.tot }, scn: JSON.parse(JSON.stringify(L.scn)), site: JSON.parse(JSON.stringify(L.site)), route: JSON.parse(JSON.stringify(L.route)), fleet: this.aircraft.length,
       df: Object.fromEntries(SCENARIOS.map(sc => [sc.id, +dayFactor(L.day + 1, sc.id).toFixed(3)])) });
     if (this.days.length > 60) this.days.shift();
+    for (const a of this.aircraft) this._seedRev(a);
     for (const a of this.aircraft) { a.fhDays = a.fhDays || []; if (a.fhMark != null && this.t - (a.fhMarkT || 0) > 23 * 3600) { a.fhDays.push(+(a.fh - a.fhMark).toFixed(2)); if (a.fhDays.length > 14) a.fhDays.shift(); } a.fhMark = a.fh; a.fhMarkT = this.t; }   // each airframe's flight hours per full day, last 14 days
     for (let i = 0; i < this.days.length - 1; i++) { delete this.days[i].site; delete this.days[i].route; }          // hub and corridor detail only until archived; the archive keeps it for good
     this.biz.push({ t: L.t0 + 86400, day: L.day, kind: 'DAY', scn: null, site: null, win: 'Day ' + (L.day + 1), r: { ...L.tot }, notes: '' });
@@ -910,6 +919,8 @@ class Sim {
     let joined = 0;
     for (const a of this.aircraft) {
       if (a.fhMark == null) { a.fhMark = a.fh; a.fhMarkT = this.t; a.fhDays = []; }
+      if (a.revLife == null) { a.revLife = 0; a.revFh0 = a.fh; a.revT0 = this.t; a.revSeed = null; }
+      this._seedRev(a);
       if (a.phase === 'STANDBY' && a.site && this.sites[a.site]) { this._intoService(a, this.sites[a.site]); joined++; }
     }
     if (joined) this._log('ROSTER', null, joined + ' standby airframes moved into the operating roster', null);

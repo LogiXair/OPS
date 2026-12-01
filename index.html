@@ -826,7 +826,7 @@ const SCENARIOS = [
       { id: 'P-14', a: 'MNL', b: 'USU', n: 3, sea: true, wps: [], cont: [] },
       { id: 'P-15', a: 'MNL', b: 'KLO', n: 3, sea: true, wps: [], cont: [] },
       { id: 'P-21', a: 'CEB', b: 'ILO', n: 4, sea: true, wps: [], cont: [] },
-      { id: 'P-22', a: 'CEB', b: 'BCD', n: 4, sea: true, wps: [], cont: [] },
+      { id: 'P-22', a: 'CEB', b: 'BCD', n: 4, sea: true, band: 5200, wps: [], cont: [] },        // own level band: it runs alongside P-21 across the strait
       { id: 'P-23', a: 'CEB', b: 'TAG', n: 3, sea: true, wps: [], cont: [] },
       { id: 'P-24', a: 'CEB', b: 'TAC', n: 4, sea: true, wps: [], cont: [] },
       { id: 'P-25', a: 'CEB', b: 'DGT', n: 3, sea: true, wps: [], cont: [] },
@@ -1055,6 +1055,7 @@ class Sim {
         [5.0, 6.3, 7.6, 9.4].forEach((h, j) => { const x = due[(j * 5 + 2) % due.length]; if (x) x.fh = x.nextCheck - h; });
       }
     }
+    for (const a of this.aircraft) { a.fhMark = a.revFh0 = a.fh; }      // marks taken after check-due hours are set
   }
 
   /* an airframe parked on a stand becomes part of the operating roster: rested, ready to be called up */
@@ -1062,6 +1063,13 @@ class Sim {
     a.phase = 'REST'; a.pt = { REST: this.t }; a.restAt = 'STAND'; a.tRest = this.t - DUTY.minRestS; a.duty = 0; a.rpm = 0; a.gs = 0; a.pod = null; a.req = null;
     site.rest = site.rest || []; if (!site.rest.includes(a.cs)) site.rest.push(a.cs);
   }
+  /* revenue earned in the hours an airframe flew before per-aircraft revenue was recorded: its line's revenue per flight hour on the last closed day */
+  lineRevFh(scn) { const D = this.days[this.days.length - 1], x = D && D.scn[scn]; return x && x.fh ? x.rev / x.fh : null; }
+  _seedRev(a) { if (a.revSeed != null) return; const r = this.lineRevFh(a.scn); if (r != null) a.revSeed = (a.revFh0 || 0) * r; }
+  /* revenue over the airframe's life: recorded deliveries plus the estimate for earlier hours */
+  openRevFh(scn) { const x = this.led && this.led.scn[scn]; return x && x.fh > 20 ? x.rev / x.fh : null; }
+  revOf(a) { const r0 = a.revSeed != null ? null : (this.lineRevFh(a.scn) != null ? this.lineRevFh(a.scn) : this.openRevFh(a.scn)), est = a.revSeed != null ? a.revSeed : (a.revFh0 || 0) * (r0 || 0), act = a.revLife || 0, tot = est + act, perFh = a.fh > 0 ? tot / a.fh : 0;
+    return { act, est, tot, perFh, since: a.revT0 || 0, life: perFh * MX.lifeFh }; }
   /* flight hours per airframe on the line's last full day; the planned roster before any day has closed */
   lineRate(scn) { const D = this.days[this.days.length - 1], n = this.aircraft.filter(a => a.scn === scn).length; return D && D.scn[scn] && n ? D.scn[scn].fh / n : (RULES.fhDay[0] + RULES.fhDay[1]) / 2; }
   /* service life: hours flown against the 25,000 FH limit, at this airframe's own recent utilisation */
@@ -1081,7 +1089,7 @@ class Sim {
       pilot: null, gcs: null, link: 'GROUND', fh, nextCheck: Math.ceil((fh + 0.01) / MX.basicFh) * MX.basicFh,
       rem: 0, total: 0, eta: 0, pad: -1, stand: -1, site: null, wps: [], wpi: 0, tPhase: 0, tDep: 0, plannedS: 0,
       desc: null, hold: null, trail: [], tTrail: 0, tC2: 0, legs: 0, ext: false, pt: {},
-      duty: this.rnd() * 2, restAt: null, tRest: 0, restNext: null, mxUntil: 0, fhMark: fh, fhMarkT: this.t, fhDays: []
+      duty: this.rnd() * 2, restAt: null, tRest: 0, restNext: null, mxUntil: 0, fhMark: fh, fhMarkT: this.t, fhDays: [], revLife: 0, revFh0: fh, revT0: this.t, revSeed: null
     };
     this.aircraft.push(a); this.byCs[cs] = a;
     return a;
@@ -1394,7 +1402,7 @@ class Sim {
       a.req.state = 'DELIVERED'; a.req.tDel = this.t;
       S.kpi.kg += a.pod.kg;
       const from = this.sites[a.from], km = distKm(from.lat, from.lon, site.lat, site.lon), wet = isWet(a.pod.type), rate = wet ? TARIFF.WET : TARIFF.DRY, kg = a.pod.kg, rev = kg * km * rate;
-      a.req.km = km; a.req.rev = rev; { const L = this._lastLeg(a); if (L && L.to === site.id) L.rev = Math.round(rev); }
+      a.req.km = km; a.req.rev = rev; a.revLife = (a.revLife || 0) + rev; { const L = this._lastLeg(a); if (L && L.to === site.id) L.rev = Math.round(rev); }
       const bk = (sid, k, v) => this._book(a.scn, sid, null, k, v), rid = a.route;
       this._book(a.scn, null, rid, 'rev', rev); this._book(a.scn, null, rid, wet ? 'revWet' : 'revDry', rev); this._book(a.scn, null, rid, 'kg', kg); this._book(a.scn, null, rid, wet ? 'kgWet' : 'kgDry', kg);
       this._book(a.scn, null, rid, 'tkm', kg / 1000 * km); this._book(a.scn, null, rid, 'pods', 1); this._book(a.scn, null, rid, 'cons', a.pod.n || 1);
@@ -1697,6 +1705,7 @@ class Sim {
     this.days.push({ day: L.day, t0: L.t0, tot: { ...L.tot }, scn: JSON.parse(JSON.stringify(L.scn)), site: JSON.parse(JSON.stringify(L.site)), route: JSON.parse(JSON.stringify(L.route)), fleet: this.aircraft.length,
       df: Object.fromEntries(SCENARIOS.map(sc => [sc.id, +dayFactor(L.day + 1, sc.id).toFixed(3)])) });
     if (this.days.length > 60) this.days.shift();
+    for (const a of this.aircraft) this._seedRev(a);
     for (const a of this.aircraft) { a.fhDays = a.fhDays || []; if (a.fhMark != null && this.t - (a.fhMarkT || 0) > 23 * 3600) { a.fhDays.push(+(a.fh - a.fhMark).toFixed(2)); if (a.fhDays.length > 14) a.fhDays.shift(); } a.fhMark = a.fh; a.fhMarkT = this.t; }   // each airframe's flight hours per full day, last 14 days
     for (let i = 0; i < this.days.length - 1; i++) { delete this.days[i].site; delete this.days[i].route; }          // hub and corridor detail only until archived; the archive keeps it for good
     this.biz.push({ t: L.t0 + 86400, day: L.day, kind: 'DAY', scn: null, site: null, win: 'Day ' + (L.day + 1), r: { ...L.tot }, notes: '' });
@@ -1863,6 +1872,8 @@ class Sim {
     let joined = 0;
     for (const a of this.aircraft) {
       if (a.fhMark == null) { a.fhMark = a.fh; a.fhMarkT = this.t; a.fhDays = []; }
+      if (a.revLife == null) { a.revLife = 0; a.revFh0 = a.fh; a.revT0 = this.t; a.revSeed = null; }
+      this._seedRev(a);
       if (a.phase === 'STANDBY' && a.site && this.sites[a.site]) { this._intoService(a, this.sites[a.site]); joined++; }
     }
     if (joined) this._log('ROSTER', null, joined + ' standby airframes moved into the operating roster', null);
@@ -4285,6 +4296,7 @@ class UI {
     const L = this.sim.lifeOf(a), col = L.used > 0.9 ? 'var(--bad)' : L.used > 0.75 ? 'var(--warn)' : 'var(--ok)';
     const rateTxt = L.planned ? L.rate.toFixed(1) + ' FH a day, its line\'s average until a full day of its own is logged' : L.rate.toFixed(1) + ' FH a day, average of the last ' + L.nDays + (L.nDays === 1 ? ' day' : ' days');
     return '<div class="bar"><div class="row"><span>SERVICE LIFE · FLIGHT HOURS IN OPERATION</span><b class="num">' + fmtInt(L.fh) + ' / ' + fmtInt(MX.lifeFh) + ' FH · ' + (L.used * 100).toFixed(1) + ' %</b></div><div class="meter"><i style="width:' + Math.min(100, L.used * 100).toFixed(2) + '%;background:' + col + '"></i></div></div>' +
+      (V => '<div class="kv">' + [['REVENUE EARNED', inr(V.tot) + ' over ' + fmtInt(L.fh) + ' FH'], ['REVENUE PER FH', inr(V.perFh) + ' a flight hour'], ['SHARE OF FLEET', (V.tot / Math.max(1, this.sim.aircraft.filter(x => x.scn === a.scn).reduce((n, x) => n + this.sim.revOf(x).tot, 0)) * 100).toFixed(2) + ' % of its line\'s revenue'], ['OVER ITS LIFE', inr(V.life) + ' projected at 25,000 FH'], ['HOW COUNTED', inr(V.act) + ' recorded since ' + dateOf(V.since) + (V.est ? ' + ' + inr(V.est) + ' estimated for earlier hours' : '')]].map(r => '<div><span>' + r[0] + '</span><span class="num">' + r[1] + '</span></div>').join('') + '</div>')(this.sim.revOf(a)) +
       '<div class="kv">' + [['LIFE REMAINING', fmtInt(L.left) + ' FH'], ['UTILISATION', rateTxt], ['YEARS LEFT', isFinite(L.years) ? L.years.toFixed(1) + ' years at this rate' : '—'], ['RETIRES', isFinite(L.years) ? 'about ' + monthOf(L.retireT) : '—']].map(r => '<div><span>' + r[0] + '</span><span class="num">' + r[1] + '</span></div>').join('') + '</div>';
   }
   history(a) {
@@ -4515,17 +4527,18 @@ class OpsReport {
       for (let i = hh.length - 1; i >= 0; i--) { const e = hh[i]; if (e.t < t0) break; if (e.k !== 'L') continue; n++; sec += e.bl || (e.a ? e.a - e.t : sim.t - e.t); kg += e.kg || 0; rev += e.rev || 0; }
       const st = this.ui.state(a), air = AIRBORNE[a.phase], where = air ? a.from + ' → ' + a.to : a.site || '—';
       const pod = a.pod ? a.pod.kg + ' kg ' + POD_TYPES[a.pod.type].label.toLowerCase() : 'empty pod';
-      return '<tr><td class="w"><button type="button" class="lnk" data-oact="ac" data-v="' + a.cs + '">' + a.cs + '</button></td><td>' + a.scn + '</td><td class="c-' + st[1] + '">' + esc(st[0]) + '</td><td>' + esc(where) + '</td><td>' + (a.route || '—') + '</td><td class="c-mute">' + pod + '</td><td class="r">' + n + '</td><td class="r">' + (sec / 3600).toFixed(1) + '</td><td class="r">' + (kg / 1000).toFixed(2) + '</td><td class="r">' + inr(rev) + '</td><td class="r">' + fmtInt(a.fh) + '</td>' + (L => '<td class="r' + (L.used > 0.9 ? ' c-hot' : L.used > 0.75 ? ' c-warn' : '') + '">' + (L.used * 100).toFixed(1) + '%</td><td class="r">' + (isFinite(L.years) ? L.years.toFixed(1) : '—') + '</td><td>' + (isFinite(L.years) ? monthOf(L.retireT) : '—') + '</td>')(sim.lifeOf(a)) + '<td class="r">' + Math.max(0, a.nextCheck - a.fh).toFixed(0) + '</td></tr>';
+      return '<tr><td class="w"><button type="button" class="lnk" data-oact="ac" data-v="' + a.cs + '">' + a.cs + '</button></td><td>' + a.scn + '</td><td class="c-' + st[1] + '">' + esc(st[0]) + '</td><td>' + esc(where) + '</td><td>' + (a.route || '—') + '</td><td class="c-mute">' + pod + '</td><td class="r">' + n + '</td><td class="r">' + (sec / 3600).toFixed(1) + '</td><td class="r">' + (kg / 1000).toFixed(2) + '</td><td class="r">' + inr(rev) + '</td><td class="r">' + fmtInt(a.fh) + '</td>' + (V => '<td class="r">' + inr(V.tot) + '</td><td class="r">' + inr(V.perFh) + '</td>')(sim.revOf(a)) + (L => '<td class="r' + (L.used > 0.9 ? ' c-hot' : L.used > 0.75 ? ' c-warn' : '') + '">' + (L.used * 100).toFixed(1) + '%</td><td class="r">' + (isFinite(L.years) ? L.years.toFixed(1) : '—') + '</td><td>' + (isFinite(L.years) ? monthOf(L.retireT) : '—') + '</td>')(sim.lifeOf(a)) + '<td class="r">' + Math.max(0, a.nextCheck - a.fh).toFixed(0) + '</td></tr>';
     });
     const LF = fl.map(a => sim.lifeOf(a)), fhAll = LF.reduce((n, x) => n + x.fh, 0), rate = LF.reduce((n, x) => n + x.rate, 0) / Math.max(1, LF.length), yrs = LF.filter(x => isFinite(x.years)).map(x => x.years).sort((p, q) => p - q);
     h += '<h3 class="osec">Service life · ' + fmtInt(MX.lifeFh) + ' FH per airframe</h3><div class="ogrid">' + [
       ['FLEET HOURS FLOWN', fmtInt(fhAll), 'in operation, all ' + fl.length + ' airframes'], ['LIFE USED', (fhAll / (MX.lifeFh * Math.max(1, fl.length)) * 100).toFixed(1) + '%', fmtInt(MX.lifeFh * fl.length - fhAll) + ' FH of fleet life left'],
-      ['UTILISATION', rate.toFixed(1) + '<small> FH/day</small>', 'per airframe · ' + fmtInt(rate * 365) + ' FH a year'], ['SERVICE LIFE', (MX.lifeFh / Math.max(0.1, rate) / 365).toFixed(1) + '<small> years</small>', 'from new at this utilisation'],
-      ['FIRST RETIREMENT', yrs.length ? monthOf(sim.t + yrs[0] * 365 * 86400) : '—', yrs.length ? yrs[0].toFixed(1) + ' years from today' : ''], ['MEDIAN YEARS LEFT', yrs.length ? yrs[Math.floor(yrs.length / 2)].toFixed(1) : '—', 'half the fleet retires before this']]
+      ['UTILISATION', rate.toFixed(1) + '<small> FH/day</small>', fmtInt(rate * 365) + ' FH a year · ' + (MX.lifeFh / Math.max(0.1, rate) / 365).toFixed(1) + ' years from new'],
+      ...(R => [['REVENUE EARNED', inr(R.tot), 'all ' + fl.length + ' airframes over their lives · ' + inr(R.tot / Math.max(1, fhAll)) + ' per FH'], ['OVER FLEET LIFE', inr(R.tot / Math.max(1, fhAll) * MX.lifeFh * fl.length), 'projected at 25,000 FH each, today\'s rate']])(fl.reduce((o, a) => { const v = sim.revOf(a); o.tot += v.tot; return o; }, { tot: 0 })),
+      ['FIRST RETIREMENT', yrs.length ? monthOf(sim.t + yrs[0] * 365 * 86400) : '—', yrs.length ? yrs[0].toFixed(1) + ' years from today · median ' + yrs[Math.floor(yrs.length / 2)].toFixed(1) + ' years left' : '']]
       .map(c => '<div class="cell"><span class="cap">' + c[0] + '</span><b class="num">' + c[1] + '</b><p>' + c[2] + '</p></div>').join('') + '</div>' +
-      '<p class="src">Every airframe is retired at ' + fmtInt(MX.lifeFh) + ' flight hours. Years left use each aircraft\'s own average over its last 14 days; until an airframe has a full day of its own, its line\'s average from the last closed day is used. At 10–12 FH a day an airframe lasts about ' + (MX.lifeFh / 12 / 365).toFixed(1) + '–' + (MX.lifeFh / 10 / 365).toFixed(1) + ' years. No airframe is held as a standby spare: all of them are in the roster.</p>';
+      '<p class="src">Every airframe is retired at ' + fmtInt(MX.lifeFh) + ' flight hours. Years left use each aircraft\'s own average over its last 14 days; until an airframe has a full day of its own, its line\'s average from the last closed day is used. At 10–12 FH a day an airframe lasts about ' + (MX.lifeFh / 12 / 365).toFixed(1) + '–' + (MX.lifeFh / 10 / 365).toFixed(1) + ' years. No airframe is held as a standby spare: all of them are in the roster. Revenue per airframe counts every delivery it flies from the day tracking began; hours flown before that are valued at its line\'s revenue per flight hour on the last closed day, shown as an estimate.</p>';
     h += '<h3 class="osec">Aircraft · ' + fl.length + ' airframes</h3><p class="src">Every airframe in the fleet, what it is doing now, what it has flown since 06:00 and how much of its service life it has used. Click a callsign to follow it on the map.</p>' +
-      '<table class="ot"><thead><tr><th>CALLSIGN</th><th>LINE</th><th>NOW</th><th>WHERE / LEG</th><th>CORRIDOR</th><th>POD</th><th class="r">LEGS TODAY</th><th class="r">FH TODAY</th><th class="r">t TODAY</th><th class="r">₹ TODAY</th><th class="r">TOTAL FH</th><th class="r">LIFE USED</th><th class="r">YEARS LEFT</th><th>RETIRES</th><th class="r">FH TO CHECK</th></tr></thead><tbody>' + acRows.join('') + '</tbody></table>' +
+      '<table class="ot"><thead><tr><th>CALLSIGN</th><th>LINE</th><th>NOW</th><th>WHERE / LEG</th><th>CORRIDOR</th><th>POD</th><th class="r">LEGS TODAY</th><th class="r">FH TODAY</th><th class="r">t TODAY</th><th class="r">₹ TODAY</th><th class="r">TOTAL FH</th><th class="r">₹ LIFETIME</th><th class="r">₹ / FH</th><th class="r">LIFE USED</th><th class="r">YEARS LEFT</th><th>RETIRES</th><th class="r">FH TO CHECK</th></tr></thead><tbody>' + acRows.join('') + '</tbody></table>' +
       '<h3 class="osec">Where the fleet is parked</h3>';
     h += '<p class="src">Airframes stand down where their last leg ends once demand drops, so no aircraft flies an empty leg home for the night. Line hangars hold ' + LAYOUTS.base.hangar + ' at a base and ' + LAYOUTS.quay.hangar + ' at a shore base; outstations have ' + LAYOUTS.spoke.stands.length + ' night stands. Callsigns are shown by number.</p>' +
       '<table class="ot"><thead><tr><th>SITE</th><th>TYPE</th><th class="r">LINE HANGAR</th><th class="r">STANDS · SLOT · PADS</th><th class="r">IN CHECK</th><th class="r">ON PADS</th><th class="r">INBOUND</th><th>AIRFRAMES HERE</th></tr></thead><tbody>' + rows.join('') + '</tbody></table>';
