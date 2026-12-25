@@ -582,5 +582,13 @@
   "tonnes": 1474.8,
   "legs": 5583,
   "file": "day-073.json"
+ },
+ {
+  "day": 74,
+  "date": "2026-12-24",
+  "revenue_inr": 39847036,
+  "tonnes": 1314.5,
+  "legs": 5128,
+  "file": "day-074.json"
  }
 ]
